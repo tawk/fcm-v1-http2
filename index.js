@@ -21,7 +21,7 @@ function Client(options) {
 }
 
 // Send a notification to multiple devices using HTTP/2 multiplexing
-Client.prototype.sendMulticast = function sendMulticast(message, tokens) {
+Client.prototype.sendMulticast = function sendMulticast(message, tokens, onAccepted) {
     // Promisify method
     return new Promise((resolve, reject) => {
         // Calculate max devices per batch, and prepare batches array
@@ -56,7 +56,7 @@ Client.prototype.sendMulticast = function sendMulticast(message, tokens) {
             // Send notification using HTTP/2 multiplexing
             for (let tokenBatch of tokenBatches) {
                 // Send notification to current token batch
-                processBatch(message, tokenBatch, projectId, accessToken).then((unregisteredTokensList) => {
+                processBatch(message, tokenBatch, projectId, accessToken, onAccepted).then((unregisteredTokensList) => {
                     // Add unregistred tokens (if any)
                     if (unregisteredTokensList.length > 0)
                         unregisteredTokens.push(unregisteredTokensList);
@@ -82,7 +82,7 @@ Client.prototype.sendMulticast = function sendMulticast(message, tokens) {
 }
 
 // Sends notifications to a batch of tokens using HTTP/2
-function processBatch(message, devices, projectId, accessToken) {
+function processBatch(message, devices, projectId, accessToken, onAccepted) {
     // Promisify method
     return new Promise((resolve, reject) => {
         // Create an HTTP2 client and connect to FCM API
@@ -113,7 +113,7 @@ function processBatch(message, devices, projectId, accessToken) {
         // Use async/eachLimit to iterate over device tokens
         async.eachLimit(devices, config.maxConcurrentStreamsAllowed, (device, doneCallback) => {
             // Create a HTTP/2 request per device token
-            sendRequest(client, device, message, projectId, accessToken, doneCallback, 0);
+            sendRequest(client, device, message, projectId, accessToken, doneCallback, 0, onAccepted);
         }, (err) => {
             // All requests completed, close the HTTP2 client
             client.close();
@@ -130,7 +130,7 @@ function processBatch(message, devices, projectId, accessToken) {
 }
 
 // Sends a single notification over an existing HTTP/2 client
-function sendRequest(client, device, message, projectId, accessToken, doneCallback, tries) {
+function sendRequest(client, device, message, projectId, accessToken, doneCallback, tries, onAccepted) {
     // Create a HTTP/2 request per device token
     let request = client.request({
         ':method': 'POST',
@@ -141,6 +141,11 @@ function sendRequest(client, device, message, projectId, accessToken, doneCallba
 
     // Set encoding as UTF8
     request.setEncoding('utf8');
+
+    let httpStatus;
+    request.on('response', (headers) => {
+        httpStatus = headers[':status'];
+    });
 
     // Clone the message object
     let clonedMessage = Object.assign({}, message);
@@ -182,7 +187,7 @@ function sendRequest(client, device, message, projectId, accessToken, doneCallba
             // If HTTP2 session destroyed, open a new one
             if (client.destroyed) {
                 // Create new HTTP/2 session just for this failed device
-                return processBatch(message, [device], projectId, accessToken).finally(doneCallback);
+                return processBatch(message, [device], projectId, accessToken, onAccepted).finally(doneCallback);
             }
 
             // Retry request using same HTTP2 session in 10 seconds
@@ -234,6 +239,8 @@ function sendRequest(client, device, message, projectId, accessToken, doneCallba
                     // Call async done callback with error
                     return doneCallback(response.error);
                 }
+            } else if (onAccepted && httpStatus === 200 && !statusCode && !retrying && !request.aborted && !request.rstCode) {
+                reportAccepted(onAccepted, device, projectId, response.name);
             }
 
             // Mark request as completed
@@ -256,6 +263,18 @@ function sendRequest(client, device, message, projectId, accessToken, doneCallba
 
     // Send the current request
     request.end();
+}
+
+function reportAccepted(onAccepted, device, projectId, name) {
+    if (typeof name !== 'string' || name.length > 512 ||
+        !/^projects\/[A-Za-z0-9._:-]+\/messages\/[A-Za-z0-9._:%+~-]+$/.test(name) ||
+        !name.startsWith(`projects/${projectId}/messages/`)) {
+        return;
+    }
+    // Tracking is optional. Observer errors must never retry an accepted push.
+    try {
+        Promise.resolve(onAccepted(device, name)).catch(() => {});
+    } catch (err) {}
 }
 
 // OAuth2 access token generation method
