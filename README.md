@@ -66,6 +66,12 @@ client.sendMulticast(message, tokens).then((unregisteredTokens) => {
 });
 ```
 
+The optional third argument to `sendMulticast(message, tokens, onAccepted)` receives
+`(deviceToken, messageName)` for each completed HTTP 200 response with an FCM
+message name for the requested project. The callback reports FCM acceptance.
+Device receipt requires separate evidence. The promise still returns the existing
+unregistered-token list.
+
 ## Requirements
 
 * Node.js v12 or newer
